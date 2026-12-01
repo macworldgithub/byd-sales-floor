@@ -71,7 +71,7 @@ export function Customer360Modal({lead, delivery, onClose, onOpenBookDrive, onOp
         </div>}
         {tab==='history' && <DeliveryProfile referenceId={referenceId} allowSold={false} historyOnly/>}
         {tab==='vehicle' && <dl className="grid gap-5 rounded-xl border bg-white p-5 sm:grid-cols-2">{[['Enquiry vehicle',vehicle],['Stock reference',lead.virtualyardId || delivery?.vy_order_id || 'Not allocated'],['Registration',delivery?.rego || 'Not recorded'],['VIN',delivery?.vin || 'Not recorded']].map(([label,value]) => <div key={label}><dt className="text-xs font-semibold text-slate-500">{label}</dt><dd className="mt-1 text-sm">{value}</dd></div>)}</dl>}
-        {tab==='appraisals' && <AppraisalsView leadId={referenceId} customerName={lead.name}/>}
+        {tab==='appraisals' && <AppraisalsView leadId={referenceId} customerName={lead.name} customerSite={lead.dealer || lead.dealerName}/>}
         {tab==='finance' && <div className="rounded-xl border bg-white p-5"><DeliveryFinance referenceId={referenceId}/></div>}
         {tab==='delivery' && <DeliveryProfile referenceId={referenceId} vehicle={lead.vehicle || lead.model}/>}
         {tab==='documents' && <div className="space-y-3">{!delivery?.documents?.length ? <p className="rounded-xl border bg-white p-5 text-sm text-slate-500">No linked delivery documents are available on this card. Quotes and contracts can be managed from the CRM customer profile.</p> : delivery.documents.map((doc,index) => <article key={doc._id || index} className="rounded-xl border bg-white p-4"><h3 className="text-sm font-semibold">{doc.title || doc.document_type}</h3><p className="mt-1 text-xs text-slate-500">{doc.status}</p></article>)}</div>}

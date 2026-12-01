@@ -24,6 +24,11 @@ const field =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm";
 const button =
   "rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold disabled:opacity-50";
+type DraftVehicle = NonNullable<Appraisal["vehicleVerification"]> &
+  Pick<Appraisal, "rego" | "state" | "make" | "model" | "year" | "colour" | "bodyType"> & {
+    checkId: string;
+  };
+const siteKey = (site: string) => site.trim().toLowerCase().replace(/^byd\s+/, "").replace(/\s+vic$/, "");
 const management = [
   "super_admin",
   "admin",
@@ -35,9 +40,11 @@ const management = [
 export function AppraisalsView({
   leadId,
   customerName,
+  customerSite,
 }: {
   leadId?: string;
   customerName?: string;
+  customerSite?: string;
 }) {
   const { user, activeSite } = useAuth(),
     manager = management.includes(user?.role || "");
@@ -70,7 +77,21 @@ export function AppraisalsView({
       [],
     ),
     [selectedLead, setSelectedLead] = useState(leadId || ""),
-    [rego, setRego] = useState("");
+    [rego, setRego] = useState(""),
+    [regoState, setRegoState] = useState("VIC"),
+    [vin, setVin] = useState("");
+  const [lookupResult, setLookupResult] = useState<{ site: string; vehicle: DraftVehicle } | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookupError, setLookupError] = useState("");
+  const pendingLookup = useRef<AbortController | null>(null);
+  const lookupRequests = useRef(new Map<string, string>());
+  const selectedSite = customerSite || leads.find((lead) => lead.id === selectedLead)?.site || activeSite;
+  const lookupSite = /^all(?:\s|$)/i.test(selectedSite) ? "" : selectedSite;
+  const verifiedVehicle = lookupResult?.site === siteKey(lookupSite) ? lookupResult.vehicle : null;
+  const cleanRego = rego.toUpperCase().replace(/\s/g, "");
+  const cleanVin = vin.trim().toUpperCase();
+  const canLookupRego = !!lookupSite && !!metadata?.providers.rego?.configured && /^[A-Z0-9]{2,10}$/.test(cleanRego);
+  const canLookupVin = !!lookupSite && !!metadata?.providers.vin?.configured && /^[A-HJ-NPR-Z0-9]{17}$/.test(cleanVin);
   const requestId = useRef("");
   const [partner, setPartner] = useState<Partial<Partner> | null>(null);
   const dirtyRefresh = useCallback(() => setVersion((v) => v + 1), []);
@@ -79,9 +100,20 @@ export function AppraisalsView({
     setPage(1);
     setSelectedLead(leadId || "");
     setCreating(false);
+    setRego("");
+    setRegoState("VIC");
+    setVin("");
+    setLookupResult(null);
+    setLookupError("");
+    setLookingUp(false);
+    requestId.current = "";
     setPartner(null);
     setArchiveBatch("");
     setArchiveBatches([]);
+    return () => {
+      pendingLookup.current?.abort();
+      pendingLookup.current = null;
+    };
   }, [activeSite, leadId]);
   useEffect(() => {
     setPage(1);
@@ -181,9 +213,52 @@ export function AppraisalsView({
       clearTimeout(timer);
     };
   }, [creating, leadQuery, leadId, activeSite]);
+  function clearLookup() {
+    setLookupResult(null);
+    setLookupError("");
+  }
+  function resetDraft() {
+    pendingLookup.current?.abort();
+    pendingLookup.current = null;
+    setLookingUp(false);
+    setCreating(false);
+    setRego("");
+    setRegoState("VIC");
+    setVin("");
+    clearLookup();
+    requestId.current = "";
+  }
+  async function lookupVehicle(kind: "rego" | "vin") {
+    if (busy || pendingLookup.current || !(kind === "rego" ? canLookupRego : canLookupVin)) return;
+    const identity = kind === "rego" ? { rego: cleanRego, state: regoState } : { vin: cleanVin };
+    const site = siteKey(lookupSite);
+    const key = JSON.stringify([site, kind, identity]);
+    const lookupId = lookupRequests.current.get(key) || crypto.randomUUID();
+    lookupRequests.current.set(key, lookupId);
+    const controller = new AbortController();
+    pendingLookup.current = controller;
+    setLookingUp(true);
+    clearLookup();
+    try {
+      const vehicle = await result(fetchApi<DraftVehicle>("/appraisals/lookup-vehicle", {
+        method: "POST",
+        body: JSON.stringify({ ...identity, type: kind, leadId: selectedLead || undefined, site: lookupSite, requestId: lookupId }),
+        signal: controller.signal,
+      }));
+      if (!vehicle.checkId) throw new Error("The lookup did not return a verified vehicle.");
+      if (!controller.signal.aborted) setLookupResult({ site, vehicle });
+    } catch (e) {
+      if (!controller.signal.aborted) setLookupError(e instanceof Error ? e.message : "Vehicle lookup failed.");
+    } finally {
+      if (pendingLookup.current === controller) {
+        pendingLookup.current = null;
+        setLookingUp(false);
+      }
+    }
+  }
   async function create(event: React.FormEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || pendingLookup.current || !selectedLead) return;
     setBusy(true);
     setError("");
     requestId.current ||= crypto.randomUUID();
@@ -193,16 +268,15 @@ export function AppraisalsView({
           method: "POST",
           body: JSON.stringify({
             leadId: selectedLead,
-            rego,
-            state: "VIC",
+            ...(verifiedVehicle
+              ? { vehicleCheckId: verifiedVehicle.checkId }
+              : { rego: cleanRego, state: regoState, vin: cleanVin }),
             requestId: requestId.current,
           }),
         }),
       );
       setSelected(record);
-      setCreating(false);
-      setRego("");
-      requestId.current = "";
+      resetDraft();
       dirtyRefresh();
     } catch (e) {
       setError((e as Error).message);
@@ -346,6 +420,7 @@ export function AppraisalsView({
               <input
                 aria-label="Find customer"
                 placeholder="Search customers by name, mobile or email"
+                disabled={busy || lookingUp}
                 value={leadQuery}
                 onChange={(e) => {
                   setLeadQuery(e.target.value);
@@ -357,6 +432,7 @@ export function AppraisalsView({
               <select
                 aria-label="Customer"
                 required
+                disabled={busy || lookingUp}
                 value={selectedLead}
                 onChange={(e) => {
                   setSelectedLead(e.target.value);
@@ -373,25 +449,72 @@ export function AppraisalsView({
               </select>
             </>
           )}
-          <label className="block text-xs font-semibold">
-            Registration (can be added later)
-            <input
-              value={rego}
-              onChange={(e) => setRego(e.target.value)}
-              maxLength={10}
-              className={`${field} mt-1`}
-            />
-          </label>
+          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3" disabled={busy || lookingUp}>
+            <legend className="px-1 text-sm font-semibold">Vehicle lookup</legend>
+            <div className="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto]">
+              <label className="text-xs font-semibold">
+                Registration (optional)
+                <input value={rego} maxLength={10} className={field + " mt-1"} autoComplete="off"
+                  onChange={(e) => { setRego(e.target.value.toUpperCase()); clearLookup(); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void lookupVehicle("rego"); } }} />
+              </label>
+              <label className="text-xs font-semibold">
+                State
+                <select value={regoState} className={field + " mt-1"}
+                  onChange={(e) => { setRegoState(e.target.value); clearLookup(); }}>
+                  {metadata?.states.map((state) => <option key={state}>{state}</option>)}
+                </select>
+              </label>
+              <button type="button" className={button} disabled={!canLookupRego} onClick={() => lookupVehicle("rego")}>
+                Look up by rego
+              </button>
+            </div>
+            <div className="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <label className="text-xs font-semibold">
+                VIN (optional)
+                <input value={vin} maxLength={17} className={field + " mt-1"} autoComplete="off"
+                  onChange={(e) => { setVin(e.target.value.toUpperCase()); clearLookup(); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void lookupVehicle("vin"); } }} />
+              </label>
+              <button type="button" className={button} disabled={!canLookupVin} onClick={() => lookupVehicle("vin")}>
+                Look up by VIN
+              </button>
+            </div>
+            {!lookupSite && <p className="text-xs text-slate-600">Select a customer or a site to look up the vehicle.</p>}
+            {lookingUp && <p role="status" className="text-xs text-slate-600">Looking up vehicle…</p>}
+            {lookupError && <p role="alert" className="text-xs text-red-700">{lookupError}</p>}
+            {verifiedVehicle && (
+              <div className="space-y-1.5 rounded-lg border bg-slate-50 p-3 text-xs text-slate-700" aria-live="polite">
+                <p className="font-semibold">
+                  {[verifiedVehicle.year, verifiedVehicle.make, verifiedVehicle.model].filter(Boolean).join(" ") || "Vehicle found"}
+                </p>
+                <p>{[verifiedVehicle.rego, verifiedVehicle.state, verifiedVehicle.vin].filter(Boolean).join(" · ")}</p>
+                {(verifiedVehicle.colour || verifiedVehicle.bodyType) &&
+                  <p>{[verifiedVehicle.colour, verifiedVehicle.bodyType].filter(Boolean).join(" · ")}</p>}
+                {verifiedVehicle.registration && <p>
+                  Registration {verifiedVehicle.registration.status.toLowerCase()}
+                  {verifiedVehicle.registration.expiryDate ? " · expires " + verifiedVehicle.registration.expiryDate : ""}
+                </p>}
+                {verifiedVehicle.source && <p>{verifiedVehicle.source}</p>}
+                {!!verifiedVehicle.warnings?.length && (
+                  <ul className="space-y-1 font-semibold text-amber-900">
+                    {verifiedVehicle.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+          </fieldset>
           <div className="flex gap-2">
             <button
-              disabled={busy || !selectedLead}
+              disabled={busy || lookingUp || !selectedLead}
               className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
             >
               {busy ? "Creating…" : "Create draft"}
             </button>
             <button
               type="button"
-              onClick={() => setCreating(false)}
+              onClick={resetDraft}
+              disabled={busy}
               className={button}
             >
               Cancel
