@@ -176,7 +176,11 @@ export function AppraisalDetail({
     );
   }
   const checks = record.ppsrDetails;
-  function vehicleRequestId(kind: 'rego' | 'ppsr') {
+  const vinValid = /^[A-HJ-NPR-Z0-9]{17}$/i.test(draft.vin?.trim() || "");
+  const verification = record.vehicleVerification;
+  const showVerification = verification?.vin === draft.vin &&
+    draft.rego === record.rego && draft.state === record.state;
+  function vehicleRequestId(kind: 'rego' | 'vin' | 'ppsr') {
     const identity = kind === 'rego' ? `${draft.rego || ''}:${draft.state || 'VIC'}` : draft.vin || '';
     const key = `byd_appraisal_check:${record.appraisalId}:${kind}:${identity.toUpperCase()}`;
     const previous = localStorage.getItem(key);
@@ -388,13 +392,21 @@ export function AppraisalDetail({
             </div>
             <div className="flex flex-wrap gap-3">
               <button
-                disabled={closed || busy || !metadata.providers.rego.configured}
+                disabled={closed || busy || !metadata.providers.rego.configured || !draft.rego?.trim()}
                 onClick={() =>
                   invoke("rego", { requestId: vehicleRequestId('rego') })
                 }
                 className={button}
               >
-                Verify registration → VIN
+                Look up by rego
+              </button>
+              <button
+                type="button"
+                disabled={closed || busy || !metadata.providers.vin?.configured || !vinValid}
+                onClick={() => invoke("vin", { requestId: vehicleRequestId('vin') })}
+                className={button}
+              >
+                Look up by VIN
               </button>
               <button
                 disabled={closed || busy || !metadata.providers.ppsr.configured}
@@ -406,12 +418,29 @@ export function AppraisalDetail({
                 Run PPSR check
               </button>
             </div>
-            {(!metadata.providers.rego.configured ||
-              !metadata.providers.ppsr.configured) && (
+            {showVerification && verification?.source && (
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs" aria-live="polite">
+                <p className="font-semibold text-slate-700">{verification.source}</p>
+                {verification.registration && (
+                  <p className="text-slate-600">
+                    Registration {verification.registration.status.toLowerCase()}
+                    {verification.registration.expiryDate ? ` · expires ${verification.registration.expiryDate}` : ""}
+                  </p>
+                )}
+                {!!verification.warnings?.length && (
+                  <ul className="space-y-1 font-semibold text-amber-900">
+                    {verification.warnings.map(warning => <li key={warning}>{warning}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+            {!metadata.providers.rego.configured && !metadata.providers.vin?.configured && (
               <p className="text-xs text-amber-800">
-                Rego/PPSR require the dealership’s provider account. Enter
-                vehicle details manually while these services are unavailable.
+                Vehicle lookup is unavailable. You can enter vehicle details manually.
               </p>
+            )}
+            {!metadata.providers.ppsr.configured && (
+              <p className="text-xs text-amber-800">PPSR checks are unavailable.</p>
             )}
             <label className="block text-xs font-semibold text-slate-600">
               Service history

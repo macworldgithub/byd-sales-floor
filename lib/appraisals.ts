@@ -50,6 +50,12 @@ export interface Appraisal {
     checkedAt?: string;
     verified?: boolean;
   };
+  vehicleVerification?: {
+    source?: string;
+    vin?: string;
+    registration?: { status: string; expiryDate?: string | null };
+    warnings?: string[];
+  };
   consultantName: string;
   updatedAt: string;
   condition: {
